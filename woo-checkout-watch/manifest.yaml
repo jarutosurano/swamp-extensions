@@ -1,0 +1,34 @@
+manifestVersion: 1
+name: "@jayr/woo-checkout-watch"
+version: "2026.11.26.1"
+license: MIT
+description: |
+  Watch which payment options a WooCommerce store offers, from outside, the
+  way a shopper's browser sees them. `check` sends one anonymous GET per store
+  to the public Store API cart and compares its payment methods with the ones
+  you expect: a gateway switched off, crashed or dropped by an update, an
+  unexpected gateway switched on, or the Store API itself broken. It never
+  adds to a cart, never sends an address or an email, never calls /checkout
+  and never pays. A pass-rate report sums the last 30 days per store. It
+  shows that payment options are offered, not that payments go through: pair
+  it with an orders signal for that.
+repository: "https://github.com/jarutosurano/swamp-extensions"
+models:
+  - woo_checkout_watch.ts
+reports:
+  - woo_checkout_pass_rate.ts
+additionalFiles:
+  - README.md
+  - LICENSE
+  - SECURITY.md
+platforms:
+  - darwin-aarch64
+  - darwin-x86_64
+  - linux-x86_64
+  - linux-aarch64
+labels:
+  - woocommerce
+  - wordpress
+  - monitoring
+  - checkout
+  - payments
