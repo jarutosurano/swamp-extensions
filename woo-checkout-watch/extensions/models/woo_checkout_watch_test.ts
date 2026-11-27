@@ -399,9 +399,9 @@ Deno.test("config: duplicate keys, bad gateway ids and odd user-agent suffixes a
   assertMatch(USER_AGENT, /^swamp-woo-checkout-watch/);
 });
 
-// ---------- red team (security) ----------
+// ---------- address and URL safety, retry policy ----------
 
-Deno.test("rt: IPv6 forms that carry a private IPv4, and other IPv6 ranges, are private", () => {
+Deno.test("IPv6 forms that carry a private IPv4, and other IPv6 ranges, are private", () => {
   for (
     const ip of [
       "64:ff9b::a00:1",
@@ -427,7 +427,7 @@ Deno.test("rt: IPv6 forms that carry a private IPv4, and other IPv6 ranges, are 
   ) assert(!isPrivateAddress(ip), ip);
 });
 
-Deno.test("rt: a bare ? or #, localhost with a trailing dot and .local / .internal names are refused", () => {
+Deno.test("a bare ? or #, localhost with a trailing dot and .local / .internal names are refused", () => {
   for (
     const url of [
       "https://shop.example.com/?",
@@ -450,7 +450,7 @@ Deno.test("rt: a bare ? or #, localhost with a trailing dot and .local / .intern
   );
 });
 
-Deno.test("rt: a sub-folder store keeps its path; only real failures are retried", async () => {
+Deno.test("a sub-folder store keeps its path; only real failures are retried", async () => {
   const g = GlobalArgsSchema.parse({
     stores: [{ ...S, url: "https://example.com/shop/" }],
     retryDelayMs: 90_000,
@@ -466,9 +466,9 @@ Deno.test("rt: a sub-folder store keeps its path; only real failures are retried
   assertEquals((await checkStore(g, g.stores[0], b.d)).attempts, 1); // blocked is not retried either
 });
 
-// ---------- red team (correctness) ----------
+// ---------- store answers and stored names ----------
 
-Deno.test("rt: WordPress up but the Store API route gone (WooCommerce off or crashed) is NOT available, not 'not measured'", async () => {
+Deno.test("WordPress up but the Store API route gone (WooCommerce off or crashed) is NOT available, not 'not measured'", async () => {
   const gone = json({
     code: "rest_no_route",
     message: "No route",
@@ -491,7 +491,7 @@ Deno.test("rt: WordPress up but the Store API route gone (WooCommerce off or cra
   assertEquals((await checkStore(G, S, d2)).status, "setup"); // no WordPress REST answer at all
 });
 
-Deno.test("rt: a store that switched its REST API off is setup; a plain 401 is blocked", async () => {
+Deno.test("a store that switched its REST API off is setup; a plain 401 is blocked", async () => {
   const off = json({ code: "rest_not_logged_in", message: "x" }, 401);
   const { d } = deps([off]);
   assertEquals([
@@ -502,7 +502,7 @@ Deno.test("rt: a store that switched its REST API off is setup; a plain 401 is b
   assertEquals((await checkStore(G, S, d2)).status, "blocked");
 });
 
-Deno.test("rt: an HTML page served at /wp-json/ tries ?rest_route= before giving up", async () => {
+Deno.test("an HTML page served at /wp-json/ tries ?rest_route= before giving up", async () => {
   const { d, calls } = deps([
     () =>
       new Response("<html>hi</html>", {
@@ -515,7 +515,7 @@ Deno.test("rt: an HTML page served at /wp-json/ tries ?rest_route= before giving
   assertEquals(calls.length, 2);
 });
 
-Deno.test("rt: resource names cannot collide; the daily roll-up builds on the previous one and survives a malformed one", async () => {
+Deno.test("resource names cannot collide; the daily roll-up builds on the previous one and survives a malformed one", async () => {
   const store = new Map<string, Record<string, unknown>>();
   const ctx = {
     globalArgs: G,
@@ -545,7 +545,7 @@ Deno.test("rt: resource names cannot collide; the daily roll-up builds on the pr
   );
 });
 
-Deno.test("rt: the exported model contract", () => {
+Deno.test("the exported model contract", () => {
   assertEquals(model.type, "@jayr/woo-checkout-watch");
   assertEquals(Object.keys(model.resources).sort(), ["daily", "result"]);
   assertEquals([
@@ -555,7 +555,7 @@ Deno.test("rt: the exported model contract", () => {
   assertEquals(Object.keys(model.methods), ["check"]);
 });
 
-Deno.test("rt: daily names stay unique across hyphenated keys and runners", async () => {
+Deno.test("daily names stay unique across hyphenated keys and runners", async () => {
   const names = new Set<string>();
   for (const [key, runner] of [["shop-eu", "mac"], ["shop", "eu-mac"]]) {
     const g = GlobalArgsSchema.parse({
@@ -576,7 +576,7 @@ Deno.test("rt: daily names stay unique across hyphenated keys and runners", asyn
   assert(names.has("daily-shop-eu--mac") && names.has("daily-shop--eu-mac"));
 });
 
-// ---------- red teams, round 3 ----------
+// ---------- network failures and odd answers ----------
 
 const stream = (chunks: string[], failAfter: boolean) =>
   new ReadableStream<Uint8Array>({
@@ -587,7 +587,7 @@ const stream = (chunks: string[], failAfter: boolean) =>
     },
   });
 
-Deno.test("r3: a reset while the body streams in is 'unreachable' for that store, and the run still writes every store", async () => {
+Deno.test("a reset while the body streams in is 'unreachable' for that store, and the run still writes every store", async () => {
   const g = GlobalArgsSchema.parse({
     stores: [S, { ...S, key: "shop-2" }],
     retryDelayMs: 0,
@@ -629,7 +629,7 @@ Deno.test("r3: a reset while the body streams in is 'unreachable' for that store
   );
 });
 
-Deno.test("r3: PHP notices printed before the JSON are tolerated; HTML is 'blocked' only when it says it is HTML", async () => {
+Deno.test("PHP notices printed before the JSON are tolerated; HTML is 'blocked' only when it says it is HTML", async () => {
   const noisy = () =>
     new Response(
       '<br />\n<b>Warning</b>: x in y.php<br />\n{"payment_methods":["stripe","ppcp-gateway","afterpay"]}',
@@ -647,7 +647,7 @@ Deno.test("r3: PHP notices printed before the JSON are tolerated; HTML is 'block
   assertEquals((await checkStore(G, S, deps([fatal]).d)).status, "api-broken");
 });
 
-Deno.test("r3: a Cloudflare challenge (cf-mitigated) is 'blocked' even as a 503; a plain 503 is broken", async () => {
+Deno.test("a Cloudflare challenge (cf-mitigated) is 'blocked' even as a 503; a plain 503 is broken", async () => {
   const ch = () =>
     new Response("<html>challenge</html>", {
       status: 503,
@@ -664,14 +664,14 @@ Deno.test("r3: a Cloudflare challenge (cf-mitigated) is 'blocked' even as a 503;
   );
 });
 
-Deno.test("r3: a JSON 404 from the REST server is final (no ?rest_route= try a WAF could block)", async () => {
+Deno.test("a JSON 404 from the REST server is final (no ?rest_route= try a WAF could block)", async () => {
   const gone = json({ code: "rest_no_route" }, 404);
   const a = deps([gone, () => new Response("waf", { status: 403 })]);
   const r = await checkStore(G, S, a.d);
   assertEquals([r.status, a.calls.length], ["api-broken", 1]);
 });
 
-Deno.test("r3: a retry that cannot measure keeps the failure it saw first", async () => {
+Deno.test("a retry that cannot measure keeps the failure it saw first", async () => {
   const g = GlobalArgsSchema.parse({ stores: [S], retryDelayMs: 1 });
   const a = deps([cart(["stripe"]), () => new Response("no", { status: 403 })]);
   const r = await checkStore(g, S, a.d);
@@ -680,7 +680,7 @@ Deno.test("r3: a retry that cannot measure keeps the failure it saw first", asyn
   ]]);
 });
 
-Deno.test("r3: at most 50 gateway ids are kept; more special ranges are private", async () => {
+Deno.test("at most 50 gateway ids are kept; more special ranges are private", async () => {
   const many = Array.from({ length: 5000 }, (_, i) => `g${i}`);
   const r = await checkStore(G, S, deps([cart(many)]).d);
   assertEquals(r.found.length, 50);
@@ -689,9 +689,9 @@ Deno.test("r3: at most 50 gateway ids are kept; more special ranges are private"
   }
 });
 
-// ---------- Codex ----------
+// ---------- DNS answers, PHP notices and the version ----------
 
-Deno.test("codex: one record type failing while the other answers is not a DNS failure", async () => {
+Deno.test("one record type failing while the other answers is not a DNS failure", async () => {
   const noRec = (e: unknown) => (e as Error).message === "no record";
   assertEquals(
     await resolveBoth(
@@ -728,7 +728,7 @@ Deno.test("codex: one record type failing while the other answers is not a DNS f
   assert(threw); // nothing answered and a real failure: a DNS failure
 });
 
-Deno.test("r3 verify: a notice with a brace before the JSON, or a notice after it, still reads the cart", async () => {
+Deno.test("a notice with a brace before the JSON, or a notice after it, still reads the cart", async () => {
   const J =
     '{"items":[],"payment_methods":["stripe","ppcp-gateway","afterpay"]}';
   for (
@@ -759,4 +759,14 @@ Deno.test("the model version, the VERSION constant and the manifest agree", asyn
     manifest,
     new RegExp(`version: "${VERSION.replaceAll(".", "\\.")}"`),
   );
+});
+
+Deno.test("the model carries an upgrade entry for its current version that keeps a 2026.11.26.1 definition as it is", () => {
+  const last = model.upgrades[model.upgrades.length - 1];
+  assertEquals(last.toVersion, model.version);
+  const attrs = {
+    runner: "my-laptop",
+    stores: [{ key: "shop-1", url: "https://shop.example.com", expectedGateways: ["stripe"] }],
+  };
+  assertEquals(last.upgradeAttributes(attrs), attrs);
 });

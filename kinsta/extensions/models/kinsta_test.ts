@@ -1693,7 +1693,7 @@ Deno.test("create_backup writes nothing when the request is refused or the limit
   assertStringIncludes(refused.error!.message, "HTTP 400");
 });
 
-// ---------------------------------------------------------------- added after the first review round
+// ---------------------------------------------------------------- key scrubbing, timeouts and create_backup
 
 Deno.test("scrub removes pieces of the key and other letter cases", () => {
   assertEquals(
@@ -2078,7 +2078,7 @@ Deno.test("every method hands swamp's cancel signal to its requests", async () =
   }
 });
 
-// ---------------------------------------------------------------- added after the second review round
+// ---------------------------------------------------------------- text and request safety, size caps and backup edge cases
 
 Deno.test("safeText withholds a text in which separators hide the key", () => {
   const key = "0123456789abcdef0123456789abcdef";
@@ -2613,7 +2613,7 @@ Deno.test("nothing that holds a piece of the key is stored", async () => {
   }
 });
 
-// ---------------------------------------------------------------- added after the final verification
+// ---------------------------------------------------------------- download caps, redirects, stored text and backup errors
 
 Deno.test("readBody counts every chunk towards the cap", async () => {
   const stream = new ReadableStream<Uint8Array>({

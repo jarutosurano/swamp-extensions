@@ -39,7 +39,7 @@ Fill in the global arguments, for example:
 
 ```yaml
 globalArguments:
-  runner: office-mac
+  runner: my-laptop
   stores:
     - key: shop-1
       label: Shop One
@@ -116,24 +116,29 @@ When a retry cannot measure (blocked or cached), the failure seen first is kept.
   header `accept: application/json`. No cookie, no token, no body.
 - IP addresses, `localhost`, `.local` and `.internal` names are refused as store URLs, and so is a host name that
   resolves to a private, loopback or link-local address at check time (IPv6 forms that carry an IPv4 address
-  included). The check is best effort: the request resolves the name again, and https certificate checks are what stop
-  a DNS-rebinding trick from reading an internal service (a connection attempt to its port 443 can still happen).
+  included). The check is best effort, not a network boundary: the request resolves the name again. https certificate
+  checks then only accept a server holding a valid certificate for the store's name, which defeats the usual
+  DNS-rebinding trick; a connection attempt to an internal port 443 can still happen. Restrict outbound traffic if the
+  runner must not reach a private network.
 - It never follows a redirect, and reads at most 1 MB of an answer.
 - It reads no local file, needs no secret and starts no other program.
 
 ## Side effects on the store
 
-In WooCommerce core, an anonymous empty-cart read keeps no session and sets no cookie. It runs no add-to-cart hooks, so
-ad-tracking plugins (Meta, PixelYourSite) and abandoned-cart tools see nothing. Two things can still happen: with the
-store's default customer location set to "Geolocate", WooCommerce may look up and cache the monitor's IP, and plugins
-hooked on cart totals still run. Some security plugins log the request (Wordfence Live Traffic). Try it on a staging
-copy first if you are unsure.
+In WooCommerce core, an anonymous empty-cart read keeps no session and sets no cookie. No item is added and no checkout
+request is made, so tracking and abandoned-cart tools that listen to add-to-cart or checkout hooks are not triggered.
+Installed plugins can still see the request: with the store's default customer location set to "Geolocate",
+WooCommerce may look up and cache the monitor's IP, plugins hooked on REST requests or cart totals still run, and
+some security plugins log the request (Wordfence Live Traffic). Try it on a staging copy first if you are unsure.
 
 ## What is stored
 
-Per store: status, the gateway ids found / missing / extra, the HTTP status, the time taken, the number of attempts, a
-fixed error code and the time of the check. Never the URL, the answer body, cookies, or the Cart-Token and Nonce
-headers the store sends back, and never raw error text.
+Per store: the store `key`, its optional `label` and the `runner` name you set, status, the gateway ids found /
+missing / extra, the HTTP status, the time taken, the number of attempts, a fixed error code and the time of the
+check; plus a small daily roll-up of counts per store and runner, which the report reads. Results never hold the
+URL (it stays in your configuration), the answer body, cookies, the Cart-Token and Nonce headers the store sends
+back, or raw error text. Keys, labels and runner names are yours: keep them neutral if the results or report could
+be seen by others.
 
 ## License
 

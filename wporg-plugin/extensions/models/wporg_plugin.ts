@@ -819,13 +819,18 @@ type Ctx = {
 /** The @jayr/wporg-plugin model: sync and verify_release. */
 export const model = {
   type: "@jayr/wporg-plugin",
-  version: "2026.11.19.2",
+  version: "2026.11.27.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
       toVersion: "2026.11.19.2",
       description:
         "No schema change: sync logs a line when it starts; adds the monitoring label",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.27.1",
+      description: "No schema change: README wording only",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -81,7 +81,7 @@ Deno.test("report reads only daily-* records of its own model", async () => {
   assert(out.markdown.includes("100%"));
 });
 
-Deno.test("rt: the report has a registry name; empty rows (removed stores) drop out", async () => {
+Deno.test("the report has a registry name; empty rows (removed stores) drop out", async () => {
   assertEquals([report.name, report.scope], [
     "@jayr/woo-checkout-pass-rate",
     "model",
@@ -102,7 +102,7 @@ Deno.test("rt: the report has a registry name; empty rows (removed stores) drop 
   assertEquals((out.json.stores as unknown[]).length, 0);
 });
 
-Deno.test("r3: several stored versions of one daily record count once", async () => {
+Deno.test("several stored versions of one daily record count once", async () => {
   const today = new Date().toISOString().slice(0, 10);
   const out = await report.execute({
     modelType: "t",
@@ -121,7 +121,7 @@ Deno.test("r3: several stored versions of one daily record count once", async ()
   assertEquals((out.json.stores as unknown[]).length, 1);
 });
 
-Deno.test("codex: a day dated in the future never counts", () => {
+Deno.test("a day dated in the future never counts", () => {
   const r = summarise(
     d([["2026-12-01", 2, 0, 0], ["2099-01-01", 0, 50, 0]]),
     "2026-12-01",

@@ -17,9 +17,13 @@ the configured stores' Store API cart route, over https, never follows redirects
 at most 1 MB per answer. It never adds to a cart, never calls checkout and never pays. Anything outside that is a bug
 worth reporting.
 
-The private-address check is best effort: it runs on the DNS answer just before the request, and the request resolves
-the name again. https certificate checks stop a DNS-rebinding trick from reading an internal service; a connection
-attempt to its port 443 can still happen. Only point it at stores whose DNS you trust.
+The private-address check is best effort and not a network boundary: it runs on the DNS answer just before the
+request, and the request resolves the name again. https certificate checks then only accept a server holding a valid
+certificate for the store's name, which defeats the usual DNS-rebinding trick, but a connection attempt to an internal
+address's port 443 can still happen, and an internal server presenting a trusted certificate valid for the store's name
+could receive the request and answer it.
+Only point it at stores whose DNS you trust, and restrict outbound traffic if the runner must not reach a private
+network.
 
 ## Supported versions
 

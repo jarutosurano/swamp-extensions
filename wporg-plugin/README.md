@@ -124,8 +124,9 @@ data.latest("my-plugin", "listing").attributes.status == "ok"
   Unicode marks as invisible, private-use characters and line breaks are removed, and each value is cut to 200
   characters before it is logged or stored. Only the plugin's display name and a closure reason are kept as free text;
   they are **not** escaped for HTML or chat and can contain a link, so escape them where you display them.
-- Stored results hold public plugin metadata and the three labels you set (`slug`, `role`, `repo`). The labels stay in
-  your own datastore and are never sent anywhere.
+- Stored results hold public plugin metadata and the three labels you set (`slug`, `role`, `repo`). `role` and `repo`
+  stay in your own datastore and are never sent anywhere; `slug` is sent to WordPress.org, because it is the plugin
+  being looked up.
 - Its only dependency is `zod`, which swamp itself provides; nothing else is bundled or downloaded.
 
 It does not check a build before you ship, verify that you own the plugin, check licences, or replace a review.

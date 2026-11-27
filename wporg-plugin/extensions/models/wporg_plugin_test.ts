@@ -27,7 +27,8 @@ import {
   wporgFetch,
 } from "./wporg_plugin.ts";
 
-// Everything below is made up: the plugin "example-plugin" does not exist.
+// Everything below is made up (the plugin "example-plugin" does not exist), except the one public WordPress.org
+// sample marked as such.
 const G = { slug: "example-plugin", role: "owner" as const };
 const NOW = new Date("2030-06-01T00:00:00Z");
 const ZIP = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
@@ -699,7 +700,7 @@ Deno.test("verify_release fails the run when the version is not served, after re
 });
 
 // ---------------------------------------------------------------------------
-// Added after the round-3 reviews.
+// Text cleaning, listing reads, release verification and configuration.
 
 Deno.test("clean also removes bidi, zero-width and line-separator characters", () => {
   assertEquals(
@@ -968,7 +969,7 @@ Deno.test("text a plugin author controls never reaches a stored message", async 
   ]);
 });
 
-// The real folder page Subversion on plugins.svn.wordpress.org serves for hello-dolly's tag 1.7.2 (public, recorded 2026-11-19).
+// Public sample: the folder page Subversion on plugins.svn.wordpress.org serves for hello-dolly's tag 1.7.2.
 const REAL_TAG_PAGE =
   `<html><head><title> - Revision 3812145: /hello-dolly/tags/1.7.2</title></head>
 <body>
@@ -1087,7 +1088,7 @@ Deno.test("role is optional and defaults to watch", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Added after red team 1's mutation testing: each test below fails when the rule in its name is removed.
+// Rule tests: each test below fails when the rule in its name is removed.
 
 /** Runs `fn` with globalThis.fetch replaced, recording every call. */
 async function withFetch(
@@ -1374,7 +1375,7 @@ Deno.test("sync.execute honours staleDays and maxUnresolved, logs every flag and
 });
 
 // ---------------------------------------------------------------------------
-// Added after the round-4 verification.
+// Text normalization, listing validation and cancellation.
 
 Deno.test("clean removes invisible fillers, variation selectors, private use and lone surrogates, and never cuts a character in half", () => {
   assertEquals(
@@ -1637,7 +1638,7 @@ Deno.test("syncListing keeps only the version from a WordPress core answer that 
 });
 
 // ---------------------------------------------------------------------------
-// Added after Grok's fix-verification.
+// Timeouts, cancellation, clock skew and the upgrade entry.
 
 Deno.test("wporgFetch uses a real 30 second timeout signal, alone or combined with cancel", async () => {
   const asked: number[] = [];
@@ -1716,7 +1717,7 @@ Deno.test("syncListing: an update stamped a little ahead of the local clock is t
 });
 
 Deno.test("the model carries an upgrade entry for its current version", () => {
-  assertEquals(model.version, "2026.11.19.2");
+  assertEquals(model.version, "2026.11.27.1");
   const last = model.upgrades[model.upgrades.length - 1];
   assertEquals(last.toVersion, model.version);
   const attrs = { slug: "hello-dolly", role: "watch" };

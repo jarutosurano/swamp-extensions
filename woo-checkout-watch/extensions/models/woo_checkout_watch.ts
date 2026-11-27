@@ -1,6 +1,7 @@
 // Payment options a WooCommerce store offers, read from outside the way a shopper's browser sees them.
 //
-// `check` sends ONE anonymous GET per store to WooCommerce's public Store API (/wp-json/wc/store/v1/cart) and compares
+// `check` normally sends ONE anonymous GET per store (at most four: a plain-permalink fallback and one retry) to
+// WooCommerce's public Store API (/wp-json/wc/store/v1/cart) and compares
 // the payment methods it lists with the ones you expect. It never adds to a cart, never sends an address, an email or a
 // name, never calls /checkout (a GET there creates a draft order) and never pays. In WooCommerce core an empty-cart
 // read keeps no session and sets no cookie; with geolocation on, the store may cache a lookup of the monitor's IP, and
@@ -11,15 +12,16 @@
 // webhooks, declines). Pair it with an orders signal for that.
 //
 // Safety: https only; host names only (no IP literals, no localhost / .local / .internal); a name that resolves to a
-// private, loopback or link-local address at check time is refused (https certificate checks stop a DNS-rebinding
-// trick from reading an internal service); redirects are never followed; each answer is read up to 1 MB; nothing is sent but a fixed
+// private, loopback or link-local address at check time is refused (best effort, not a network boundary: the request
+// resolves the name again; https certificate checks then only accept a server holding a valid certificate for the
+// store's name, which defeats the usual DNS-rebinding trick); redirects are never followed; each answer is read up to 1 MB; nothing is sent but a fixed
 // user agent and two plain headers. Stored data is an allowlist: status, gateway ids, HTTP status, timing and a fixed
 // error code. Never the URL, the body, cookies or the Cart-Token / Nonce headers the store sends back, and never raw
 // error text (fetch errors carry the URL).
 import { z } from "npm:zod@4.6.7";
 
 /** Version of this extension (also in the manifest). */
-export const VERSION = "2026.11.26.1";
+export const VERSION = "2026.11.27.1";
 /** The fixed user agent every request carries, so store owners can recognise and allow it. */
 export const USER_AGENT =
   "swamp-woo-checkout-watch (+https://github.com/jarutosurano/swamp-extensions)";
@@ -770,7 +772,17 @@ export async function runCheck(
 /** The swamp model: type @jayr/woo-checkout-watch with the read-only `check` method. */
 export const model = {
   type: "@jayr/woo-checkout-watch",
-  version: "2026.11.26.1",
+  // A string literal on purpose: the registry catalog only lists a model whose version is written out here. A test
+  // keeps it equal to VERSION and the manifest.
+  version: "2026.11.27.1",
+  upgrades: [
+    {
+      toVersion: "2026.11.27.1",
+      description:
+        "No schema change: wording of the README, SECURITY.md and descriptions only",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   resources: {
     result: {
@@ -791,7 +803,7 @@ export const model = {
   methods: {
     check: {
       description:
-        "Read-only: one anonymous GET to each store's Store API cart; compares the payment methods offered with the expected ones. Never adds to a cart, never pays",
+        "Read-only: normally one anonymous GET to each store's Store API cart (at most four with the permalink fallback and one retry); compares the payment methods offered with the expected ones. Never adds to a cart, never pays",
       arguments: z.object({}),
       execute: async (_args: unknown, ctx: Ctx) => {
         const r = await runCheck(ctx, realDeps);

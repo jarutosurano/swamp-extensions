@@ -1,10 +1,11 @@
 manifestVersion: 1
 name: "@jayr/woo-checkout-watch"
-version: "2026.11.26.1"
+version: "2026.11.27.1"
 license: MIT
 description: |
   Watch which payment options a WooCommerce store offers, from outside, the
-  way a shopper's browser sees them. `check` sends one anonymous GET per store
+  way a shopper's browser sees them. `check` normally sends one anonymous GET
+  per store (at most four, with the plain-permalink fallback and one retry)
   to the public Store API cart and compares its payment methods with the ones
   you expect: a gateway switched off, crashed or dropped by an update, an
   unexpected gateway switched on, or the Store API itself broken. It never
