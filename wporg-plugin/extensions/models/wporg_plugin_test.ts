@@ -1,4 +1,5 @@
 import {
+  assert,
   assertEquals,
   assertRejects,
   assertStringIncludes,
@@ -1717,9 +1718,73 @@ Deno.test("syncListing: an update stamped a little ahead of the local clock is t
 });
 
 Deno.test("the model carries an upgrade entry for its current version", () => {
-  assertEquals(model.version, "2026.11.27.1");
+  assertEquals(model.version, "2026.11.27.2");
   const last = model.upgrades[model.upgrades.length - 1];
   assertEquals(last.toVersion, model.version);
   const attrs = { slug: "hello-dolly", role: "watch" };
   assertEquals(last.upgradeAttributes(attrs), attrs);
+});
+
+// ---------------------------------------------------------------------------
+// Reading only what is needed.
+
+/** A body that sends `chunks`, then stays open without another byte until it is cancelled. */
+function stalling(
+  chunks: Uint8Array[],
+): { res: Response; cancelled: () => boolean } {
+  let cancelled = false;
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (i < chunks.length) c.enqueue(chunks[i++]);
+      else return new Promise(() => {}); // never another byte
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return { res: new Response(body), cancelled: () => cancelled };
+}
+
+Deno.test("readBody with truncate returns as soon as it holds max bytes, even when the stream then stalls", async () => {
+  const s = stalling([new Uint8Array([0x50, 0x4b, 0x03, 0x04])]);
+  const got = await Promise.race([
+    readBody(s.res, 4, true),
+    new Promise<"stalled">((r) => setTimeout(() => r("stalled"), 200)),
+  ]);
+  assert(got !== "stalled", "readBody waited for a byte it did not need");
+  assertEquals([...(got as Uint8Array)], [0x50, 0x4b, 0x03, 0x04]);
+  assert(s.cancelled(), "the rest of the download is cancelled");
+});
+
+Deno.test("readBody with truncate across several chunks stops at exactly max bytes", async () => {
+  const s = stalling([new Uint8Array([1, 2]), new Uint8Array([3, 4])]);
+  const got = await Promise.race([
+    readBody(s.res, 4, true),
+    new Promise<"stalled">((r) => setTimeout(() => r("stalled"), 200)),
+  ]);
+  assert(got !== "stalled", "readBody waited for a byte it did not need");
+  assertEquals([...(got as Uint8Array)], [1, 2, 3, 4]);
+});
+
+Deno.test("readBody without truncate still reads on at exactly max bytes, to tell a full answer from a larger one", async () => {
+  const exact = new Response(new Uint8Array([1, 2, 3, 4]));
+  assertEquals((await readBody(exact, 4)).length, 4);
+  const larger = new Response(new Uint8Array([1, 2, 3, 4, 5]));
+  await assertRejects(() => readBody(larger, 4), Error, "larger than");
+});
+
+Deno.test("readBody without truncate refuses an answer whose extra byte comes in a later chunk", async () => {
+  const two = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new Uint8Array([1, 2, 3, 4]));
+      c.enqueue(new Uint8Array([5]));
+      c.close();
+    },
+  });
+  await assertRejects(
+    () => readBody(new Response(two), 4),
+    Error,
+    "larger than",
+  );
 });

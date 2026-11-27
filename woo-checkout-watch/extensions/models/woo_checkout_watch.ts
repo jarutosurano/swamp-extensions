@@ -21,7 +21,7 @@
 import { z } from "npm:zod@4.6.7";
 
 /** Version of this extension (also in the manifest). */
-export const VERSION = "2026.11.27.1";
+export const VERSION = "2026.11.27.2";
 /** The fixed user agent every request carries, so store owners can recognise and allow it. */
 export const USER_AGENT =
   "swamp-woo-checkout-watch (+https://github.com/jarutosurano/swamp-extensions)";
@@ -272,8 +272,13 @@ export function ipv6Bytes(ip: string): number[] | null {
 /** The outside world (network, DNS, clock), injectable for tests. */
 export type Deps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
-  resolve: (host: string, timeoutMs: number) => Promise<string[]>;
-  sleep: (ms: number) => Promise<void>;
+  resolve: (
+    host: string,
+    timeoutMs: number,
+    cancel?: AbortSignal,
+  ) => Promise<string[]>;
+  /** Rejects with the signal's reason as soon as `cancel` aborts. */
+  sleep: (ms: number, cancel?: AbortSignal) => Promise<void>;
   now: () => Date;
 };
 
@@ -362,13 +367,22 @@ async function wpCode(r: Response): Promise<string> {
   }
 }
 
-/** One look at one store. Never throws: every failure becomes a status and a fixed error code. */
-async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
+/**
+ * One look at one store. Never throws, except when the run is cancelled: every other failure becomes a status and a
+ * fixed error code.
+ */
+async function probeOnce(
+  g: GlobalArgs,
+  s: Store,
+  d: Deps,
+  cancel?: AbortSignal,
+): Promise<Probe> {
   const base = new URL(s.url);
   let addrs: string[];
   try {
-    addrs = await d.resolve(base.hostname, g.timeoutMs);
+    addrs = await d.resolve(base.hostname, g.timeoutMs, cancel);
   } catch {
+    cancel?.throwIfAborted();
     return { status: "unreachable", found: [], httpStatus: null, error: "dns" };
   }
   if (!addrs.length) {
@@ -397,7 +411,9 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
       res = await d.fetch(urls[i], {
         method: "GET",
         redirect: "manual",
-        signal: AbortSignal.timeout(g.timeoutMs),
+        signal: cancel
+          ? AbortSignal.any([cancel, AbortSignal.timeout(g.timeoutMs)])
+          : AbortSignal.timeout(g.timeoutMs),
         headers: { "user-agent": ua, accept: "application/json" },
       });
       if (i === 0 && res.status === 404) {
@@ -416,6 +432,11 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
     }
     const r = res!;
     const http = r.status;
+    // an answer a CDN or page cache served is old: it proves nothing either way, an error page included
+    const cached = CACHE_HEADERS.some((h) =>
+      /\b(hit|stale|updating)\b/i.test(r.headers.get(h) ?? "")
+    );
+    const broken = cached ? "cached" as const : "api-broken" as const;
     if (r.headers.has("cf-mitigated")) {
       await r.body?.cancel();
       return { status: "blocked", found: [], httpStatus: http, error: null }; // a Cloudflare challenge, whatever the status
@@ -440,7 +461,7 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
       const code = restCode || (await wpCode(r));
       if (http === 404 && code === "rest_no_route") {
         return {
-          status: "api-broken",
+          status: broken,
           found: [],
           httpStatus: http,
           error: "store-api-not-found",
@@ -473,16 +494,13 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
     }
     if (http >= 500) {
       await r.body?.cancel();
-      return { status: "api-broken", found: [], httpStatus: http, error: null };
+      return { status: broken, found: [], httpStatus: http, error: null };
     }
-    const cached = CACHE_HEADERS.some((h) =>
-      /\b(hit|stale|updating)\b/i.test(r.headers.get(h) ?? "")
-    );
     const type = r.headers.get("content-type") ?? "";
     const text = await readCapped(r);
     if (text === null) {
       return {
-        status: "api-broken",
+        status: broken,
         found: [],
         httpStatus: http,
         error: "too-large",
@@ -511,7 +529,7 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
           };
         }
         return {
-          status: "api-broken",
+          status: broken,
           found: [],
           httpStatus: http,
           error: "not-json",
@@ -521,7 +539,7 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
     const pm = (json as { payment_methods?: unknown })?.payment_methods;
     if (!Array.isArray(pm)) {
       return {
-        status: "api-broken",
+        status: broken,
         found: [],
         httpStatus: http,
         error: "no-payment-methods",
@@ -537,6 +555,7 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
       error: null,
     };
   } catch (e) {
+    cancel?.throwIfAborted(); // a cancelled run is not a store failure
     // a timeout or a reset while connecting or while the body streams in
     return {
       status: "unreachable",
@@ -547,14 +566,19 @@ async function probeOnce(g: GlobalArgs, s: Store, d: Deps): Promise<Probe> {
   }
 }
 
-/** Status precedence: broken > cached (an old answer proves nothing either way; the lists are kept) > missing > warnings > pass. */
+/**
+ * Status precedence: broken > cached (an old answer proves nothing either way; a cached cart keeps its lists, a cached
+ * error page has none) > missing > warnings > pass.
+ */
 export function grade(
   s: Store,
   p: Probe,
 ): Pick<Result, "status" | "missing" | "missingOptional" | "extra"> {
   const exp = sortU(s.expectedGateways);
   const opt = sortU(s.optionalGateways);
-  if (p.status !== "pass" && p.status !== "cached") {
+  const cachedError = p.status === "cached" &&
+    (p.error !== null || (p.httpStatus ?? 0) >= 300);
+  if ((p.status !== "pass" && p.status !== "cached") || cachedError) {
     return { status: p.status, missing: [], missingOptional: [], extra: [] };
   }
   const missing = exp.filter((x) => !p.found.includes(x));
@@ -577,18 +601,20 @@ export async function checkStore(
   g: GlobalArgs,
   s: Store,
   d: Deps,
+  cancel?: AbortSignal,
 ): Promise<Result> {
   let attempts = 0;
   let started = d.now().getTime();
-  let p = await probeOnce(g, s, d);
+  let p = await probeOnce(g, s, d, cancel);
   let graded = grade(s, p);
   attempts = 1;
   // only real failures are retried; a retry that cannot measure (blocked, cached) keeps the failure it saw first
   if (measure(graded.status) === "not-available" && g.retryDelayMs > 0) {
-    await d.sleep(g.retryDelayMs);
+    cancel?.throwIfAborted();
+    await d.sleep(g.retryDelayMs, cancel);
     attempts = 2;
     started = d.now().getTime();
-    const p2 = await probeOnce(g, s, d);
+    const p2 = await probeOnce(g, s, d, cancel);
     const g2 = grade(s, p2);
     if (measure(g2.status) !== "not-measured") {
       p = p2;
@@ -609,18 +635,19 @@ export async function checkStore(
   };
 }
 
-/** Runs `fn` over `items` with at most `n` at a time, keeping the input order. */
+/** Runs `fn` over `items` with at most `n` at a time, keeping the input order; starts nothing new once `cancel` aborts. */
 export async function pool<T, R>(
   items: T[],
   n: number,
   fn: (t: T) => Promise<R>,
+  cancel?: AbortSignal,
 ): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   const workers = Array.from(
     { length: Math.min(n, items.length) },
     async () => {
-      while (next < items.length) {
+      while (next < items.length && !cancel?.aborted) {
         const i = next++;
         out[i] = await fn(items[i]);
       }
@@ -658,6 +685,8 @@ export function rollUp(prev: Daily | null, r: Result): Daily {
 
 type Ctx = {
   globalArgs: GlobalArgs;
+  /** Aborts when the run is cancelled. */
+  signal?: AbortSignal;
   logger: { info(msg: string, props?: Record<string, unknown>): void };
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   writeResource: (
@@ -691,29 +720,50 @@ export async function resolveBoth(
 /** The real network, DNS and clock. */
 export const realDeps: Deps = {
   fetch: (url, init) => fetch(url, init),
-  resolve: (host, timeoutMs) =>
+  resolve: (host, timeoutMs, cancel) =>
     resolveBoth(
       (t) =>
-        Deno.resolveDns(host, t, { signal: AbortSignal.timeout(timeoutMs) }),
+        Deno.resolveDns(host, t, {
+          signal: cancel
+            ? AbortSignal.any([cancel, AbortSignal.timeout(timeoutMs)])
+            : AbortSignal.timeout(timeoutMs),
+        }),
       (e) => e instanceof Deno.errors.NotFound,
     ),
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  sleep: (ms, cancel) =>
+    new Promise((resolve, reject) => {
+      if (cancel?.aborted) return reject(cancel.reason);
+      const timer = setTimeout(() => {
+        cancel?.removeEventListener("abort", stop);
+        resolve();
+      }, ms);
+      const stop = () => {
+        clearTimeout(timer);
+        reject(cancel!.reason);
+      };
+      cancel?.addEventListener("abort", stop, { once: true });
+    }),
   now: () => new Date(),
 };
 
-/** Checks every store and writes each result and daily roll-up. */
+/**
+ * Checks every store and writes each result and daily roll-up. A cancelled run stops at once and writes nothing: a
+ * cancel is not a store failure, so it never becomes an "unreachable" result.
+ */
 export async function runCheck(
   ctx: Ctx,
   d: Deps,
 ): Promise<{ results: Result[]; handles: { name: string }[] }> {
   const g = GlobalArgsSchema.parse(ctx.globalArgs);
+  const cancel = ctx.signal;
   const results = await pool(
     g.stores,
     g.concurrency,
     async (s): Promise<Result> => {
       try {
-        return await checkStore(g, s, d);
+        return await checkStore(g, s, d, cancel);
       } catch (e) {
+        cancel?.throwIfAborted();
         return {
           key: s.key,
           label: s.label ?? null,
@@ -731,7 +781,9 @@ export async function runCheck(
         };
       }
     },
+    cancel,
   );
+  cancel?.throwIfAborted();
   const handles: { name: string }[] = [];
   for (const r of results) {
     ctx.logger.info(
@@ -774,12 +826,18 @@ export const model = {
   type: "@jayr/woo-checkout-watch",
   // A string literal on purpose: the registry catalog only lists a model whose version is written out here. A test
   // keeps it equal to VERSION and the manifest.
-  version: "2026.11.27.1",
+  version: "2026.11.27.2",
   upgrades: [
     {
       toVersion: "2026.11.27.1",
       description:
         "No schema change: wording of the README, SECURITY.md and descriptions only",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.27.2",
+      description:
+        "No schema change: a cancelled run stops at once and writes nothing; a cached error page is not measured; the report skips malformed records",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

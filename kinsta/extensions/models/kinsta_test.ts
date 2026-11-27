@@ -15,6 +15,7 @@ import {
   hostName,
   KEY,
   KEY_FRAGMENT,
+  keySafeError,
   kinstaFetch,
   LIMIT_RETRIES,
   listBackups,
@@ -1434,11 +1435,14 @@ Deno.test("createBackup does not take another backup for its own", async () => {
 
 Deno.test("the model declares its type, version, methods and a sensitive key", () => {
   assertEquals(model.type, "@jayr/kinsta");
-  assertEquals(model.version, "2026.11.20.2");
-  // the one upgrade so far changes nothing
-  assertEquals(model.upgrades.map((u) => u.toVersion), ["2026.11.20.2"]);
+  assertEquals(model.version, "2026.11.27.1");
+  // no upgrade so far changes anything
+  assertEquals(model.upgrades.map((u) => u.toVersion), [
+    "2026.11.20.2",
+    "2026.11.27.1",
+  ]);
   const kept = { apiKey: "x", companyId: "y" };
-  assertEquals(model.upgrades[0].upgradeAttributes(kept), kept);
+  for (const u of model.upgrades) assertEquals(u.upgradeAttributes(kept), kept);
   assertEquals(Object.keys(model.methods), [
     "sites",
     "backups",
@@ -2788,4 +2792,134 @@ Deno.test("an error after the request always says the request had been accepted"
       "was listed within 1 min",
     );
   }
+});
+
+// ---------------------------------------------------------------- key checks on stored values and on method errors
+
+/** Runs a method with a fake fetch and a recording writeResource. */
+async function runMethod(
+  method: "sites" | "backups" | "create_backup",
+  apiKey: string,
+  answer: unknown,
+  args: Record<string, unknown> = {},
+  status = 200,
+): Promise<{ error: Error | null; written: unknown[] }> {
+  const real = globalThis.fetch;
+  globalThis.fetch = (() =>
+    Promise.resolve(
+      new Response(JSON.stringify(answer), { status }),
+    )) as typeof fetch;
+  const written: unknown[] = [];
+  try {
+    // deno-lint-ignore no-explicit-any
+    await (model.methods[method].execute as any)(args, {
+      globalArgs: { apiKey, companyId: COMPANY },
+      logger: { info: () => {} },
+      writeResource: (_s: string, name: string, data: unknown) => {
+        written.push(data);
+        return Promise.resolve({ name });
+      },
+    });
+    return { error: null, written };
+  } catch (e) {
+    return { error: e as Error, written };
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+Deno.test("a key with quotes is found in a stored name even though JSON escapes the quotes", async () => {
+  const quoted = 'ab"cd"ef"gh"ij"kl"mn"op"qr';
+  assert(KEY.test(quoted));
+  const r = await runMethod(
+    "sites",
+    quoted,
+    sitesJson([siteJson({ display_name: quoted.slice(2, 14) })]),
+  );
+  assert(r.error, "the run must stop");
+  assertStringIncludes(r.error.message, "nothing was stored");
+  assertEquals(r.written, []);
+});
+
+Deno.test("a key with a backslash is found in a stored name even though JSON escapes it", async () => {
+  const slashed = "ab\\cd\\ef\\gh\\ij\\kl\\mn";
+  assert(KEY.test(slashed));
+  const r = await runMethod(
+    "sites",
+    slashed,
+    sitesJson([siteJson({ display_name: slashed.slice(1, 12) })]),
+  );
+  assert(r.error, "the run must stop");
+  assertStringIncludes(r.error.message, "nothing was stored");
+  assertEquals(r.written, []);
+});
+
+Deno.test("a method error that quotes a site id sharing characters with the key never shows them", async () => {
+  // FAKE_KEY holds "0123456789abcdef"; this id starts with 8 of those characters
+  const id = "01234567-0000-4000-8000-000000000001";
+  assert(holdsKey(id, FAKE_KEY));
+  const r = await runMethod(
+    "sites",
+    FAKE_KEY,
+    sitesJson([siteJson({ id, environments: "not a list" })]),
+  );
+  assert(r.error, "the run must stop");
+  assertEquals(r.error.message.includes("01234567"), false, r.error.message);
+  assertStringIncludes(r.error.message, "[api key]");
+});
+
+Deno.test("keySafeError keeps the error's name, so a cancel is still an AbortError", () => {
+  const abort = new DOMException("The operation was aborted", "AbortError");
+  assertEquals(keySafeError(abort, FAKE_KEY).name, "AbortError");
+  const odd = new Error("x");
+  odd.name = "not a <name>";
+  assertEquals(keySafeError(odd, FAKE_KEY).name, "Error");
+  assertEquals(
+    keySafeError(`a ${FAKE_KEY} b`, FAKE_KEY).message,
+    "a [api key] b",
+  );
+});
+
+// an environment id that starts with 8 characters of FAKE_KEY ("0123456789abcdef")
+const KEY_LIKE_ENV = "01234567-0000-4000-8000-000000000002";
+
+Deno.test("a backups error that quotes an environment id sharing characters with the key never shows them", async () => {
+  assert(holdsKey(KEY_LIKE_ENV, FAKE_KEY));
+  const r = await runMethod(
+    "backups",
+    FAKE_KEY,
+    { message: "Environment not found" },
+    { environmentId: KEY_LIKE_ENV },
+    404,
+  );
+  assert(r.error, "the run must stop");
+  assertEquals(r.error.message.includes("01234567"), false, r.error.message);
+  assertStringIncludes(r.error.message, "[api key]");
+});
+
+Deno.test("a create_backup error that quotes an environment id sharing characters with the key never shows them", async () => {
+  const full = [1, 2, 3, 4, 5].map((i) => backupJson(i, `older-${i}`));
+  const r = await runMethod(
+    "create_backup",
+    FAKE_KEY,
+    backupsJson(full),
+    { ...ARGS, environmentId: KEY_LIKE_ENV },
+  );
+  assert(r.error, "the run must stop at the manual limit");
+  assertStringIncludes(r.error.message, "manual backups");
+  assertEquals(r.error.message.includes("01234567"), false, r.error.message);
+  assertEquals(r.written, []);
+});
+
+Deno.test("keySafeError withholds a message in which spaces hide the key", () => {
+  const spaced = FAKE_KEY.match(/.{1,4}/g)!.join(" ");
+  const m = keySafeError(new Error(`odd: ${spaced}`), FAKE_KEY).message;
+  assertEquals(m, "[error withheld: it held a piece of the api key]");
+});
+
+Deno.test("keySafeError finds a key that zero-width characters try to hide", () => {
+  const hidden = FAKE_KEY.match(/.{1,4}/g)!.join("\u200b");
+  const m = keySafeError(new Error(`odd: ${hidden}`), FAKE_KEY).message;
+  assertEquals(holdsKey(m.replace(/[\s\u200b]+/g, ""), FAKE_KEY), false, m);
+  assertStringIncludes(m, "[api key]");
 });

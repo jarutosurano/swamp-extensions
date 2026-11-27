@@ -196,6 +196,12 @@ export async function readBody(
     }
     out.set(value, total);
     total += value.length;
+    // with truncate, a full buffer is the answer: waiting for one more chunk could hang on a stalled stream. Without
+    // it, one more read is needed to tell an answer of exactly `max` bytes from a larger one.
+    if (truncate && total === max) {
+      await reader.cancel();
+      break;
+    }
   }
   return out.subarray(0, total);
 }
@@ -819,7 +825,7 @@ type Ctx = {
 /** The @jayr/wporg-plugin model: sync and verify_release. */
 export const model = {
   type: "@jayr/wporg-plugin",
-  version: "2026.11.27.1",
+  version: "2026.11.27.2",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -831,6 +837,12 @@ export const model = {
     {
       toVersion: "2026.11.27.1",
       description: "No schema change: README wording only",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.27.2",
+      description:
+        "No schema change: a capped read returns as soon as it holds the bytes it needs",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

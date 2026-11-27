@@ -85,10 +85,10 @@ is plenty.
 
 | Method | What it does |
 | --- | --- |
-| `check` | For each store, a GET to `/wp-json/wc/store/v1/cart`, plus one to `/?rest_route=/wc/store/v1/cart` when the first is 404 without a WordPress answer or HTML (plain permalinks). A store that fails (gateway missing, Store API broken, unreachable) is checked once more after `retryDelayMs` (90 s) in the same run, so a store can see up to four requests per run. Writes `result-<store>` and a small `daily-<store>--<runner>` roll-up for the report. The run only fails on a bad configuration: one red store is data, not a crash. |
+| `check` | For each store, a GET to `/wp-json/wc/store/v1/cart`, plus one to `/?rest_route=/wc/store/v1/cart` when the first is 404 without a WordPress answer or HTML (plain permalinks). A store that fails (gateway missing, Store API broken, unreachable) is checked once more after `retryDelayMs` (90 s) in the same run, so a store can see up to four requests per run. Writes `result-<store>` and a small `daily-<store>--<runner>` roll-up for the report. The run only fails on a bad configuration: one red store is data, not a crash. A run cancelled while its stores are being checked stops at once (the open request, the DNS lookup or the retry wait) and writes no result, so a cancel never counts against a store. |
 
 Report `@jayr/woo-checkout-pass-rate`: per store, the share of measured checks in the last 30 days in which every
-expected payment option was offered.
+expected payment option was offered. A daily record that is not shaped the way `check` writes it is skipped.
 
 A failing store can make a run take up to about 4 minutes longer, divided by `concurrency`. `ms` in a result is the
 time of the last attempt.
@@ -101,10 +101,10 @@ time of the last attempt.
 | `optional-missing` | Only an optional gateway (e.g. buy now, pay later) is missing | available |
 | `extra-gateway` | A gateway you did not list is offered | available |
 | `gateway-missing` | An expected gateway is gone | **not available** |
-| `api-broken` | 5xx, not JSON, no `payment_methods`, an answer over 1 MB, or WordPress up but the Store API route gone (WooCommerce off or crashed) | **not available** |
+| `api-broken` | 5xx, not JSON, no `payment_methods`, an answer over 1 MB, or WordPress up but the Store API route gone (WooCommerce off or crashed), when the answer did not come from a cache | **not available** |
 | `unreachable` | DNS, TLS, timeout or connection error (also while the answer streams in) | **not available** |
 | `blocked` | 401, 403, 429, a bot challenge (Cloudflare `cf-mitigated`) or an HTML page: your monitor is blocked, not the store | not measured |
-| `cached` | A CDN or page cache answered (`cf-cache-status`, `x-cache`, `x-litespeed-cache` and similar say HIT, STALE or UPDATING); the gateway lists are still kept | not measured |
+| `cached` | A CDN or page cache answered (`cf-cache-status`, `x-cache`, `x-litespeed-cache` and similar say HIT, STALE or UPDATING). A cached cart keeps its gateway lists; a cached error page (5xx, the Store API route gone, not the cart) keeps its HTTP status and error code but claims no gateway lists | not measured |
 | `setup` | No WordPress REST answer at all, the store switched its REST API off, a redirect, or a host name that resolves to a private address | not measured |
 
 When a retry cannot measure (blocked or cached), the failure seen first is kept.

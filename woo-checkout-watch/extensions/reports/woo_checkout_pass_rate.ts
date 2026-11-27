@@ -78,6 +78,54 @@ export function summarise(
   };
 }
 
+/** Most days one record may hold (the model keeps 35); a longer list is not one of its records. */
+export const MAX_DAYS = 400;
+
+const COUNT = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const TEXT = (v: unknown, max = 200): v is string =>
+  typeof v === "string" && v.length > 0 && v.length <= max;
+
+/** A YYYY-MM-DD date that exists: Date.parse rolls "2026-02-31" over to March, so read it back and compare. */
+const realDate = (s: string) => {
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
+};
+
+/**
+ * A daily record as the model writes it, or null when any part is not: text key and runner, a text or missing label,
+ * at most MAX_DAYS days, each with a YYYY-MM-DD date and whole, non-negative counts. A malformed record is skipped as a
+ * whole rather than half counted.
+ */
+export function parseDaily(v: unknown): Daily | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  const label = r.label ?? null;
+  if (!TEXT(r.key) || !TEXT(r.runner) || !(label === null || TEXT(label))) {
+    return null;
+  }
+  if (!Array.isArray(r.days) || r.days.length > MAX_DAYS) return null;
+  const days: Day[] = [];
+  for (const x of r.days) {
+    if (x === null || typeof x !== "object") return null;
+    const y = x as Record<string, unknown>;
+    if (
+      typeof y.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(y.date) ||
+      !realDate(y.date) ||
+      !COUNT(y.runs) || !COUNT(y.available) || !COUNT(y.notAvailable) ||
+      !COUNT(y.notMeasured)
+    ) return null;
+    days.push({
+      date: y.date,
+      runs: y.runs,
+      available: y.available,
+      notAvailable: y.notAvailable,
+      notMeasured: y.notMeasured,
+    });
+  }
+  return { key: r.key, label, runner: r.runner, days };
+}
+
 const cell = (t: string) => t.replace(/[|\n\r]/g, " ").slice(0, 60);
 
 /** The pass-rate table as markdown. */
@@ -130,8 +178,8 @@ export const report = {
       );
       if (!raw) continue;
       try {
-        const d = JSON.parse(new TextDecoder().decode(raw)) as Daily;
-        if (!Array.isArray(d.days) || typeof d.key !== "string") continue;
+        const d = parseDaily(JSON.parse(new TextDecoder().decode(raw)));
+        if (!d) continue; // not a daily record this model wrote
         const row = summarise(d, today);
         if (row.checks > 0) rows.push(row); // a removed store or an old runner name drops out after the window
       } catch { /* not a daily record */ }

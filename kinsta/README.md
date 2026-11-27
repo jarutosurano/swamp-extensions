@@ -113,10 +113,11 @@ data.latest("my-kinsta", "backup-00000000-0000-4000-8000-000000000001").attribut
   followed, each request has a 30 second timeout, and at most 10 MB is read from an answer. The three requests it can
   make are: list sites, list backups, create a manual backup.
 - **The API key** is sent in the `Authorization` header of those requests and goes nowhere else. It is not logged and
-  not written to a resource. Every error message is filtered first: the key and any piece of it of 8 characters or
-  more is replaced by `[api key]`, and a text that still holds a piece once its spaces and line breaks are closed up is
-  not shown at all. Should Kinsta ever send the key, or 8 characters of it in a row, back inside a name, a note or an operation id, nothing
-  is stored and the run fails. It is marked sensitive, so swamp shows it as `***` and keeps the vault reference,
+  not written to a resource. Every error that leaves a method is filtered first: the key and any piece of it of 8
+  characters or more is replaced by `[api key]`, and a text that still holds a piece once its spaces and line breaks
+  are closed up is not shown at all. Should Kinsta ever send the key, or 8 characters of it in a row, back inside a
+  name, a note or an operation id, nothing is stored and the run fails; every stored text is checked on its own, so a
+  key holding quotes or backslashes is found too. It is marked sensitive, so swamp shows it as `***` and keeps the vault reference,
   not the key, in stored definitions. The extension never prints or stores request headers.
 - **What is stored**, in your own swamp datastore only: your company id; site id, name, display name, status and
   labels; environment id, name, display name, premium and blocked flags, primary domain, WordPress version and PHP

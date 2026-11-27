@@ -3,6 +3,7 @@ import {
   checkStore,
   type Deps,
   errorCode,
+  type GlobalArgs,
   GlobalArgsSchema,
   grade,
   isIpLiteral,
@@ -11,6 +12,7 @@ import {
   model,
   pool,
   readCapped,
+  realDeps,
   resolveBoth,
   rollUp,
   runCheck,
@@ -761,12 +763,271 @@ Deno.test("the model version, the VERSION constant and the manifest agree", asyn
   );
 });
 
-Deno.test("the model carries an upgrade entry for its current version that keeps a 2026.11.26.1 definition as it is", () => {
+Deno.test("the model carries an upgrade entry for its current version, and every entry keeps a 2026.11.26.1 definition as it is", () => {
   const last = model.upgrades[model.upgrades.length - 1];
   assertEquals(last.toVersion, model.version);
+  assertEquals(model.upgrades.map((u) => u.toVersion), [
+    "2026.11.27.1",
+    VERSION,
+  ]);
   const attrs = {
     runner: "my-laptop",
-    stores: [{ key: "shop-1", url: "https://shop.example.com", expectedGateways: ["stripe"] }],
+    stores: [{
+      key: "shop-1",
+      url: "https://shop.example.com",
+      expectedGateways: ["stripe"],
+    }],
   };
-  assertEquals(last.upgradeAttributes(attrs), attrs);
+  for (const u of model.upgrades) {
+    assertEquals(u.upgradeAttributes(attrs), attrs);
+  }
+});
+
+// ---------- cancelling a run ----------
+
+/** Resolves after `ms`, or rejects with the signal's reason as soon as it aborts. */
+function waitOrAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(t);
+      reject(signal.reason);
+    }, { once: true });
+  });
+}
+
+/** Runs runCheck with a cancel signal and a recording store; returns the error (if any) and what was written. */
+async function cancelledRun(
+  g: GlobalArgs,
+  d: Deps,
+  c: AbortController,
+): Promise<{ error: unknown; written: string[] }> {
+  const written: string[] = [];
+  try {
+    await runCheck({
+      globalArgs: g,
+      signal: c.signal,
+      logger: { info: () => {} },
+      readResource: () => Promise.resolve(null),
+      writeResource: (_s: string, n: string) => {
+        written.push(n);
+        return Promise.resolve({ name: n });
+      },
+    }, d);
+    return { error: null, written };
+  } catch (e) {
+    return { error: e, written };
+  }
+}
+
+const full = cart(["stripe", "ppcp-gateway", "afterpay"]);
+
+Deno.test("a cancel while a store is being read stops the run at once, and nothing is written", async () => {
+  const c = new AbortController();
+  let fetched = 0;
+  const d: Deps = {
+    fetch: async (_url, init) => {
+      fetched++;
+      c.abort();
+      await waitOrAbort(300, init.signal);
+      return full();
+    },
+    resolve: () => Promise.resolve([PUBLIC_IP]),
+    sleep: () => Promise.resolve(),
+    now: () => NOW,
+  };
+  const started = Date.now();
+  const r = await cancelledRun(G, d, c);
+  assertEquals((r.error as Error)?.name, "AbortError");
+  assertEquals(r.written, []);
+  assertEquals(fetched, 1);
+  assert(
+    Date.now() - started < 250,
+    "the read must stop when the run is cancelled, not when it times out",
+  );
+});
+
+Deno.test("a cancel during the retry wait ends the run without a second look", async () => {
+  const c = new AbortController();
+  let fetched = 0;
+  const d: Deps = {
+    fetch: () => {
+      fetched++;
+      return Promise.resolve(cart(["stripe"])()); // ppcp-gateway missing: a real failure, so a retry is due
+    },
+    resolve: () => Promise.resolve([PUBLIC_IP]),
+    sleep: (ms, cancel) => {
+      c.abort();
+      return waitOrAbort(Math.min(ms, 300), cancel);
+    },
+    now: () => NOW,
+  };
+  const r = await cancelledRun(
+    GlobalArgsSchema.parse({ ...G, retryDelayMs: 60_000 }),
+    d,
+    c,
+  );
+  assertEquals((r.error as Error)?.name, "AbortError");
+  assertEquals(fetched, 1);
+  assertEquals(r.written, []);
+});
+
+Deno.test("stores still queued when the run is cancelled are never read", async () => {
+  const c = new AbortController();
+  let fetched = 0;
+  const d: Deps = {
+    fetch: () => {
+      fetched++;
+      c.abort();
+      return Promise.resolve(full());
+    },
+    resolve: () => Promise.resolve([PUBLIC_IP]),
+    sleep: () => Promise.resolve(),
+    now: () => NOW,
+  };
+  const g = GlobalArgsSchema.parse({
+    ...G,
+    concurrency: 1,
+    stores: ["shop-1", "shop-2", "shop-3"].map((key) => ({
+      ...S,
+      key,
+      url: `https://${key}.example.com`,
+    })),
+  });
+  const r = await cancelledRun(g, d, c);
+  assertEquals((r.error as Error)?.name, "AbortError");
+  assertEquals(fetched, 1);
+  assertEquals(r.written, []);
+});
+
+Deno.test("a cancel during the DNS lookup stops before any request", async () => {
+  const c = new AbortController();
+  let fetched = 0;
+  const d: Deps = {
+    fetch: () => {
+      fetched++;
+      return Promise.resolve(full());
+    },
+    resolve: async (_host, _ms, cancel) => {
+      c.abort();
+      await waitOrAbort(300, cancel);
+      return [PUBLIC_IP];
+    },
+    sleep: () => Promise.resolve(),
+    now: () => NOW,
+  };
+  const r = await cancelledRun(G, d, c);
+  assertEquals((r.error as Error)?.name, "AbortError");
+  assertEquals(fetched, 0);
+  assertEquals(r.written, []);
+});
+
+Deno.test("a run that is not cancelled still writes every store", async () => {
+  const c = new AbortController();
+  const r = await cancelledRun(G, deps([full]).d, c);
+  assertEquals(r.error, null);
+  assertEquals(r.written.sort(), ["daily-shop-1--default", "result-shop-1"]);
+});
+
+Deno.test("the real wait ends at once when the run is cancelled, and ends normally otherwise", async () => {
+  const c = new AbortController();
+  const started = Date.now();
+  const waiting = realDeps.sleep(60_000, c.signal);
+  c.abort();
+  const e = await waiting.then(() => null, (x) => x);
+  assertEquals((e as Error)?.name, "AbortError");
+  assert(Date.now() - started < 1000);
+  await realDeps.sleep(1, new AbortController().signal); // a signal that never aborts leaves no timer behind
+  const already = new AbortController();
+  already.abort();
+  assertEquals(
+    ((await realDeps.sleep(60_000, already.signal).then(
+      () => null,
+      (x) => x,
+    )) as Error)?.name,
+    "AbortError",
+  );
+});
+
+// ---------- answers served from a cache ----------
+
+Deno.test("a cached 503 is 'cached' (not measured): its HTTP status is kept, no gateway is called missing", async () => {
+  const r = await checkStore(
+    G,
+    S,
+    deps([json({ message: "down" }, 503, { "cf-cache-status": "HIT" })]).d,
+  );
+  assertEquals(
+    [r.status, r.httpStatus, r.missing, r.attempts],
+    ["cached", 503, [], 1],
+  );
+  assertEquals(measure(r.status), "not-measured");
+});
+
+Deno.test("a cached rest_no_route is 'cached', keeping its error code", async () => {
+  const r = await checkStore(
+    G,
+    S,
+    deps([json({ code: "rest_no_route" }, 404, { "x-cache": "HIT from cdn" })])
+      .d,
+  );
+  assertEquals(
+    [r.status, r.httpStatus, r.error, r.missing],
+    ["cached", 404, "store-api-not-found", []],
+  );
+});
+
+Deno.test("a cached answer that is not the cart is 'cached', keeping its error code", async () => {
+  const page = () =>
+    new Response("oops", {
+      status: 200,
+      headers: { "content-type": "text/plain", "x-litespeed-cache": "hit" },
+    });
+  const r = await checkStore(G, S, deps([page]).d);
+  assertEquals([r.status, r.error, r.missing], ["cached", "not-json", []]);
+});
+
+Deno.test("the same error answers without a cache header still count as broken", async () => {
+  const a = await checkStore(G, S, deps([json({ message: "down" }, 503)]).d);
+  const b = await checkStore(
+    G,
+    S,
+    deps([json({ code: "rest_no_route" }, 404)]).d,
+  );
+  assertEquals([a.status, b.status], ["api-broken", "api-broken"]);
+});
+
+Deno.test("a cached cart still keeps its gateway lists", async () => {
+  const r = await checkStore(
+    G,
+    S,
+    deps([json({ items: [], payment_methods: ["stripe"] }, 200, {
+      "cf-cache-status": "HIT",
+    })]).d,
+  );
+  assertEquals([r.status, r.missing], ["cached", ["ppcp-gateway"]]);
+});
+
+Deno.test("a cached answer over 1 MB is 'cached', keeping its error code", async () => {
+  const big = () =>
+    new Response("x".repeat(1_000_001), {
+      status: 200,
+      headers: { "content-type": "application/json", "x-cache": "HIT" },
+    });
+  const r = await checkStore(G, S, deps([big]).d);
+  assertEquals([r.status, r.error, r.missing], ["cached", "too-large", []]);
+});
+
+Deno.test("a cached JSON answer without payment_methods is 'cached', keeping its error code", async () => {
+  const r = await checkStore(
+    G,
+    S,
+    deps([json({ items: [] }, 200, { "cf-cache-status": "STALE" })]).d,
+  );
+  assertEquals([r.status, r.error, r.missing], [
+    "cached",
+    "no-payment-methods",
+    [],
+  ]);
 });

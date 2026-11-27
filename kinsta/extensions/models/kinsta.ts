@@ -278,7 +278,7 @@ export const KEY_FRAGMENT = 8;
 /**
  * Removes the API key from a text, however it got there: the whole key and every piece of it that is KEY_FRAGMENT
  * characters or longer, in any letter case. Ordinary text that happens to share such a run with the key is removed
- * too; that is the safe side. Every error message passes through this.
+ * too; that is the safe side. Every error that leaves a method passes through this (keySafeError).
  */
 export function scrub(text: string, key: string): string {
   if (key.length < KEY_FRAGMENT) {
@@ -343,6 +343,47 @@ export function reason(e: unknown, key: string): string {
     // a thrown value that cannot even be turned into text
   }
   return safeText(text, key) ?? "unknown error";
+}
+
+/**
+ * The last line of defence for errors: whatever a method throws leaves it as an Error whose message has the API key and
+ * every piece of it removed, like safeText but without cutting the message short. When a piece only shows once spaces
+ * and line breaks are closed up, the whole message is withheld.
+ */
+export function keySafeError(e: unknown, key: string): Error {
+  let text = "";
+  try {
+    text = e instanceof Error ? e.message : String(e);
+  } catch {
+    // a thrown value that cannot even be turned into text
+  }
+  const out = scrub(
+    text.slice(0, MAX_VALUE_CHARS * 20).replace(
+      /[\p{Cf}\p{Default_Ignorable_Code_Point}]+/gu,
+      "",
+    ),
+    key,
+  );
+  const safe = holdsKey(out.replace(/\s+/g, ""), key)
+    ? new Error("[error withheld: it held a piece of the api key]")
+    : new Error(out.trim() === "" ? "unknown error" : out);
+  // keep a plain name such as AbortError, so a cancelled run still reads as one
+  const name = e instanceof Error || e instanceof DOMException ? e.name : "";
+  if (/^[A-Za-z]{1,40}$/.test(name)) safe.name = name;
+  return safe;
+}
+
+/** Wraps a method so that no error leaves it without passing keySafeError. */
+function keySafe<A>(
+  run: (args: A, context: Ctx) => Promise<{ dataHandles: { name: string }[] }>,
+): (args: A, context: Ctx) => Promise<{ dataHandles: { name: string }[] }> {
+  return async (args, context) => {
+    try {
+      return await run(args, context);
+    } catch (e) {
+      throw keySafeError(e, context.globalArgs.apiKey);
+    }
+  };
 }
 
 /** Waits `ms`, or rejects as soon as `signal` aborts. */
@@ -826,6 +867,19 @@ export async function createBackup(
   }
 }
 
+/** Every string in a value, object keys included, at any depth (the data stored here is a few levels deep). */
+export function stringsIn(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) { for (const x of v) stringsIn(x, out); }
+  else if (v !== null && typeof v === "object") {
+    for (const [k, x] of Object.entries(v)) {
+      out.push(k);
+      stringsIn(x, out);
+    }
+  }
+  return out;
+}
+
 /**
  * Writes a resource, after making sure that nothing in it holds the API key or a piece of it. Kinsta has no reason to
  * send the key back in a site name or a backup note; if it ever does, nothing is stored.
@@ -836,12 +890,12 @@ function store(
   name: string,
   data: Record<string, unknown>,
 ): Promise<{ name: string }> {
-  const text = JSON.stringify(data);
-  // looked at as it is, and once more with every space closed up
-  if (
-    holdsKey(text, context.globalArgs.apiKey) ||
-    holdsKey(text.replace(/\s+/g, ""), context.globalArgs.apiKey)
-  ) {
+  const key = context.globalArgs.apiKey;
+  // each text as it is, and once more with every space closed up; every string value on its own too, because JSON
+  // escapes quotes and backslashes and would break up a key that holds them
+  const holds = (s: string) =>
+    holdsKey(s, key) || holdsKey(s.replace(/\s+/g, ""), key);
+  if (holds(JSON.stringify(data)) || stringsIn(data).some(holds)) {
     throw new Error(
       "Kinsta's answer holds the API key or a piece of it (8 characters or more in a row); nothing was stored. " +
         "If Kinsta really sent your key back, make a new key. If a name or id only happens to share those characters with your key, a new key ends the clash too",
@@ -867,13 +921,19 @@ const stored = ({ createdAtMs: _ms, ...b }: Backup) => b;
 /** The @jayr/kinsta model: sites, backups and create_backup. */
 export const model = {
   type: "@jayr/kinsta",
-  version: "2026.11.20.2",
+  version: "2026.11.27.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
       toVersion: "2026.11.20.2",
       description:
         "No code or schema change: published again so the registry record carries the review report",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.27.1",
+      description:
+        "No schema change: key checks on every stored text value, and every error leaving a method has the key removed",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -905,7 +965,7 @@ export const model = {
         "List every site of the company with its environments. Read-only (one GET, repeated only when it fails)",
       kind: "list",
       arguments: SitesArgsSchema,
-      execute: async (
+      execute: keySafe(async (
         _args: z.infer<typeof SitesArgsSchema>,
         context: Ctx,
       ) => {
@@ -940,14 +1000,14 @@ export const model = {
             ),
           ],
         };
-      },
+      }),
     },
     backups: {
       description:
         "List the backups of one environment, manual and automatic. Read-only (one GET, repeated only when it fails)",
       kind: "list",
       arguments: BackupsArgsSchema,
-      execute: async (
+      execute: keySafe(async (
         args: z.infer<typeof BackupsArgsSchema>,
         context: Ctx,
       ) => {
@@ -981,13 +1041,13 @@ export const model = {
             ),
           ],
         };
-      },
+      }),
     },
     create_backup: {
       description:
         "Ask Kinsta for one manual backup of one environment and wait until Kinsta lists it. Refuses at the manual limit unless told to proceed; finds a recent backup with the same tag again instead of making a second one. Fails the run when the backup is not listed in time",
       arguments: CreateBackupArgsSchema,
-      execute: async (args: CreateBackupArgs, context: Ctx) => {
+      execute: keySafe(async (args: CreateBackupArgs, context: Ctx) => {
         context.logger.info(
           "Asking for a manual backup of environment {id} tagged {tag}",
           { id: args.environmentId, tag: args.tag },
@@ -1022,7 +1082,7 @@ export const model = {
             ),
           ],
         };
-      },
+      }),
     },
   },
 };
